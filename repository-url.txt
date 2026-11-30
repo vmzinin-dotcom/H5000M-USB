@@ -1,0 +1,1 @@
+https://raw.githubusercontent.com/vmzinin-dotcom/H5000M-USB/refs/tags/usb-feed-46418973925-1/packages.adb
