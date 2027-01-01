@@ -17,7 +17,7 @@ jobs:
         run: |
           set -euo pipefail
           sed 's/\r$//' zvm-source/.github/workflows/h5000m-zvm-1.0.2.sh > "$RUNNER_TEMP/zvm-build.sh"
-          echo "033ca1686299c08cdce2973997bb64d1c5b6bb599d59affa907a9bb01b89313f  $RUNNER_TEMP/zvm-build.sh" | sha256sum -c -
+          echo "112a0c1b92b202136a3650c2b14c6fa59595a42c172f4cdad1ebb85333374f64  $RUNNER_TEMP/zvm-build.sh" | sha256sum -c -
           bash -n "$RUNNER_TEMP/zvm-build.sh"
       - name: Prepare hosted runner
         shell: bash

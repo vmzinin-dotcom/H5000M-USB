@@ -4086,7 +4086,7 @@ n/D/lz/99L/4x5+9+fpXv/8Xf/c//tsvfsF//Q37P/9l8c0X8PV//sk/ZZ/94m//91/+d6jqza+/
 //o/f/mv/uZpUz1dT9fT9XQ9XU/X0/V0PV1P19P1dD1dT9fT9XQ9XU/X0/V0PV1P19P1dD1dT9fT
 9XQ9XU/X0/V0PV1P19P1dD1dT9fT9XT9jNf/BXAd06gAEAkA
 ZVM_BUNDLE
-echo '159447733564f52473eb4e11f87ac0f9db9cf2643df7523c144dcfa47ad49d27  ../zvm-overlay.tar.gz' | sha256sum -c -
+echo 'b765fb8e423d43abff2791da69d18a69edf93492361405074bfa4db3968a3d46  ../zvm-overlay.tar.gz' | sha256sum -c -
 zvm_key=043fee9786d695ec
 echo "ZVM assets: $zvm_key"
 # ZVM package: single active LuCI renderer.
