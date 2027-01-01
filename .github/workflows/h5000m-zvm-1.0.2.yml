@@ -1,0 +1,97 @@
+name: H5000M ZVM 1.0.2
+'on':
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          path: zvm-source
+      - name: Verify build script
+        shell: bash
+        run: |
+          set -euo pipefail
+          sed 's/\r$//' zvm-source/.github/workflows/h5000m-zvm-1.0.2.sh > "$RUNNER_TEMP/zvm-build.sh"
+          echo "033ca1686299c08cdce2973997bb64d1c5b6bb599d59affa907a9bb01b89313f  $RUNNER_TEMP/zvm-build.sh" | sha256sum -c -
+          bash -n "$RUNNER_TEMP/zvm-build.sh"
+      - name: Prepare hosted runner
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android
+          sudo apt-get update
+          sudo apt-get install -y build-essential clang flex bison g++ gawk gcc-multilib g++-multilib gettext git libncurses-dev libssl-dev python3 python3-setuptools python3-pyelftools rsync swig unzip zlib1g-dev file wget curl ccache zstd patch subversion libelf-dev jq
+          df -h
+      - name: Build firmware
+        shell: bash
+        run: bash -eo pipefail "$RUNNER_TEMP/zvm-build.sh"
+      - name: Upload firmware
+        uses: actions/upload-artifact@v6
+        with:
+          name: H5000M-ZVM-1.0.2
+          path: firmware/
+          if-no-files-found: error
+          compression-level: 0
+      - name: Upload signed package repository
+        uses: actions/upload-artifact@v6
+        with:
+          name: usb-apk-feed
+          path: feed/
+          if-no-files-found: error
+          compression-level: 0
+  publish:
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          name: H5000M-ZVM-1.0.2
+          path: firmware
+      - uses: actions/download-artifact@v7
+        with:
+          name: usb-apk-feed
+          path: feed
+      - name: Publish signed feed and firmware draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          FEED_URL="$(cat firmware/repository-url.txt)"
+          FEED_TAG="${FEED_URL%/packages.adb}"
+          FEED_TAG="${FEED_TAG##*/}"
+          [[ "$FEED_TAG" =~ ^usb-feed-${GITHUB_RUN_ID}-[0-9]+$ ]]
+          test "$FEED_URL" = "https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/refs/tags/${FEED_TAG}/packages.adb"
+          test -s feed/packages.adb
+          (cd firmware && sha256sum -c SHA256SUMS)
+          cd feed
+          git init -q
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git config pack.threads 2
+          git add -- .
+          git commit -qm "Signed Hiveton H5000M package repository $FEED_TAG"
+          remote="https://github.com/${GITHUB_REPOSITORY}.git"
+          if ! git ls-remote --exit-code "$remote" "refs/tags/$FEED_TAG" >/dev/null; then
+            git -c credential.helper= -c 'credential.helper=!f() { echo username=x-access-token; echo password="$GH_TOKEN"; }; f' push "$remote" "HEAD:refs/tags/$FEED_TAG"
+          fi
+          curl -fsSL --retry 8 --retry-all-errors --retry-delay 5 "$FEED_URL" -o ../published.adb
+          cmp packages.adb ../published.adb
+          sample="$(find . -maxdepth 1 -name 'kmod-usb-net-qmi-wwan-*.apk' -printf '%f\n' | head -1)"
+          test -n "$sample"
+          curl -fsSL --retry 5 --retry-all-errors "${FEED_URL%/packages.adb}/$sample" -o ../published.apk
+          cmp "$sample" ../published.apk
+          cd ..
+          if gh release view "$FEED_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            test "$(gh release view "$FEED_TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft)" = true
+            gh release upload "$FEED_TAG" --repo "$GITHUB_REPOSITORY" --clobber firmware/*
+          else
+            gh release create "$FEED_TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --draft --title "Hiveton H5000M ZVM 1.0.2 ($FEED_TAG)" --notes "OpenWrt 25.12.6. Signed APK feed: $FEED_URL. Source commit: $GITHUB_SHA." firmware/*
+          fi
