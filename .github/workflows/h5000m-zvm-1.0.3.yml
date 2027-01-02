@@ -1,0 +1,284 @@
+name: H5000M ZVM 1.0.3
+'on':
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/h5000m-zvm-1.0.3.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 643785a0ed8f175a562c09438449bf5527f824a4
+          persist-credentials: false
+          path: zvm-source
+      - name: Verify build script
+        shell: bash
+        run: |
+          set -euo pipefail
+          sed 's/\r$//' zvm-source/.github/workflows/h5000m-zvm-1.0.2.sh > "$RUNNER_TEMP/zvm-build.sh"
+          echo "112a0c1b92b202136a3650c2b14c6fa59595a42c172f4cdad1ebb85333374f64  $RUNNER_TEMP/zvm-build.sh" | sha256sum -c -
+          bash -n "$RUNNER_TEMP/zvm-build.sh"
+      - name: Prepare ZVM 1.0.3 dashboard, modem labels and embedded terminal
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - "$RUNNER_TEMP/zvm-build.sh" <<'PY_LABEL'
+          import base64, hashlib, io, pathlib, sys, tarfile, textwrap
+          p=pathlib.Path(sys.argv[1])
+          s=p.read_text()
+          a="base64 -d <<'ZVM_BUNDLE' > ../zvm-overlay.tar.gz\n"
+          assert s.count(a)==1
+          before,chunk=s.split(a)
+          encoded,after=chunk.split('\nZVM_BUNDLE\n',1)
+          blob=base64.b64decode(''.join(encoded.split()),validate=True)
+          digest=hashlib.sha256(blob).hexdigest()
+          assert after.startswith("echo '"+digest+"  ../zvm-overlay.tar.gz' | sha256sum -c -")
+          snippet=r'''<script id="zvm-modem-label-v1">
+          (function(){
+          'use strict';
+          const skip=(/sms/i.test(location.pathname)?'td,.sms-content,.message-content,':'')+'script,style,pre,code,kbd,samp,textarea,input,[contenteditable],.whd-client-item,.whd-client-row,.whd-client-name,.whd-wifi-ssid,.log,.terminal,[data-zvm-raw]';
+          function label(s){
+           if(!s || !s.includes('USB'))return s;
+           return s.replace(/\bUSB[-‑ ]модем/gu,'Модем').replace(/([а-яё]) Модем/gu,'$1 модем')
+           .replace(/\bUSB WAN\b/g,'Модем')
+           .replace(/\bUSB (?=\/ (?:XMM|ModemManager|QModem-next))/g,'Модем ')
+           .replace(/^(\s*)USB(?=\s*(?:$|[(:·,→]|\d+-\d+))/g,'$1Модем')
+           .replace(/(^|[\s(«"'\[])USB(?=_(?:4|6)\b|v6\b|[)»"'\],:;]|\s*(?:$|·|→|—|\(|\[|\/ (?:WAN|LAN)|↔))/g,'$1Модем')
+           .replace(/((?:Интерфейс|интерфейса|интерфейсе|Интерфейс|Interface|Резерв|Канал|Зона)\s*[:·]?\s*)USB(?=\s|$)/g,'$1Модем');
+          }
+          function fix(n){
+           const e=n.parentElement;
+           if(/sms/i.test(location.pathname)&&(!e||!e.closest('option,select,.cbi-dropdown')))return;
+           if(!e||!n.data.includes('USB')||e.closest(skip))return;
+           const t=label(n.data);
+           if(t===n.data || e.closest('button:not([type]),button[type=submit]')?.name==='USB')return;
+           const opt=e.closest('option');
+           if(opt&&!opt.hasAttribute('value'))opt.value=opt.value;
+           n.data=t;
+          }
+          function attrs(e){
+           if(e.closest(skip))return;
+           for(const k of ['title','aria-label','label']){
+            const a=e.getAttribute(k);
+            if(a && label(a)!==a)e.setAttribute(k,label(a));
+           }
+          }
+          function scan(e){
+           if(e.nodeType===3){fix(e);return;}
+           if(e.nodeType!==1||e.closest(skip))return;
+           attrs(e);
+           e.querySelectorAll('[title],[aria-label],[label]').forEach(attrs);
+           const w=document.createTreeWalker(e,NodeFilter.SHOW_TEXT);
+           while(w.nextNode())fix(w.currentNode);
+          }
+          function start(){
+           if(/syslog|dmesg|\/log(?:\/|$)|ttyd|at_cmd|packet_capture|processes/i.test(location.pathname))return;
+           scan(document.body);
+           new MutationObserver(list=>{
+            for(const m of list){
+             if(m.type==='characterData')fix(m.target);
+             else if(m.type==='attributes')attrs(m.target);
+             else m.addedNodes.forEach(scan);
+            }
+           }).observe(document.body,{subtree:true,childList:true,characterData:true,attributes:true,attributeFilter:['title','aria-label','label']});
+          }
+          document.addEventListener('DOMContentLoaded',start,{once:true});
+          })();
+          </script>
+          '''.encode()
+          wanted={'usr/share/ucode/luci/template/admin_status/wh-shell-v1200.ut','usr/share/ucode/luci/template/themes/zvm/header.ut'}
+          out=io.BytesIO()
+          with tarfile.open(fileobj=io.BytesIO(blob),mode='r:gz') as old,tarfile.open(fileobj=out,mode='w:gz') as new:
+              for m in old:
+                  data=old.extractfile(m).read() if m.isfile() else None
+                  if m.name.startswith('www/luci-static/resources/view/status/zvm-final-') and m.name.endswith('.js'):
+                      for orig,repl in [('function channelHero(d,w,go){', "function zvmActiveLabel(d,w){\n var ifs=arr(d.ifs),active=arr((((d.mw||{}).policies||{}).ipv4||{}).wired_failover).filter(function(p){return p&&Number(p.percent)>0;});\n var names=[];\n function add(id,i,m){\n  var name=/^USB(?:_[46]|v6)?$/i.test(id)?'Модем':id==='wan'?'WAN':id;\n  var dev=i&&(i.l3_device||i.device)||m&&m.net&&m.net.device;\n  if(dev&&dev!==name)name+=' · '+dev;\n  if(names.indexOf(name)===-1)names.push(name);\n }\n active.forEach(function(p){\n  var r=w.rows.find(function(x){return x.id===p.interface&&x.status==='online';});\n  if(!r)return;\n  var i=ifs.find(function(x){return x.interface===r.id;});\n  if(i&&i.up===false)return;\n  add(r.id,i,r.m);\n });\n if(!active.length){\n  var dev=(d.h||{}).device;\n  var i=ifs.find(function(x){return dev&&x.up&&x.interface!=='loopback'&&(x.l3_device===dev||x.device===dev)&&!/(?:6|_6)$/.test(x.interface);});\n  if(i&&!w.rows.some(function(r){return r.id===i.interface&&r.status==='offline';}))add(i.interface,i);\n }\n return names.length?(names.length>1?'Интерфейсы · ':'Интерфейс · ')+names.join(' / '):'Интерфейс · —';\n}\nfunction channelHero(d,w,go){"), ("div('whd-label','Состояние подключения'),div('whd-title',w.title)", "div('whd-title',w.title),E('a',{'class':'zvm-if-link','href':L.url('admin','network','network'),'title':'Открыть интерфейсы','style':'display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 12px;margin:9px 0;border-left:3px solid #345e83;background:linear-gradient(90deg,rgba(52,94,131,.17),transparent);font-size:17px;font-weight:600;line-height:1.35;color:inherit;text-decoration:none;overflow-wrap:anywhere'},[span('',zvmActiveLabel(d,w)),span('','›')])"), ('var sig=JSON.stringify([w.title,w.note,', 'var sig=JSON.stringify([zvmActiveLabel(d,w),w.title,w.note,'), ('var all=[menus.manage[1],menus.manage[2]]', 'var all=[menus.manage[1],menus.manage[2],menus.manage[3]]'), ("   ['local','Домашняя сеть'", "   ['iflist','Интерфейсы','Сеть · WAN, LAN, модем и устройства'],\n   ['local','Домашняя сеть'"), ('navigationRow(r[1],r[2],function(){go(r[0]);});}))];', "navigationRow(r[1],r[2],r[0]==='iflist'?['admin','network','network']:function(){go(r[0]);});}))];"), ('matches.appendChild(navigationRow(row[1],row[2],function(){go(row[0]);}));', "matches.appendChild(navigationRow(row[1],row[2],row[0]==='iflist'?['admin','network','network']:function(){go(row[0]);}));"), ('e.preventDefault();go(hits[0][0]);', "e.preventDefault();if(hits[0][0]==='iflist')window.location.assign(L.url('admin','network','network'));else go(hits[0][0]);")]:
+                          assert data.count(orig.encode())==1
+                          data=data.replace(orig.encode(),repl.encode())
+                      assert data.count(b'ZVM 1.0.2')==1
+                      data=data.replace(b'ZVM 1.0.2',b'ZVM 1.0.3')
+                      m.name=m.name.replace('zvm-final-','zvm-final-103-')
+                  if m.name.endswith('/wh-shell-v1200.ut'):
+                      assert data.count(b'status/zvm-final-')==1
+                      data=data.replace(b'status/zvm-final-',b'status/zvm-final-103-')
+                  if m.name in wanted:
+                      assert data.count(b'</head>')==1 and b'zvm-modem-label-v1' not in data
+                      data=data.replace(b'</head>',snippet+b'</head>')
+                      wanted.remove(m.name)
+                  if data is not None: m.size=len(data)
+                  new.addfile(m,io.BytesIO(data) if data is not None else None)
+          assert not wanted
+          updated=out.getvalue()
+          p.write_text(before+a+textwrap.fill(base64.b64encode(updated).decode(),76)+'\nZVM_BUNDLE\n'+after.replace(digest,hashlib.sha256(updated).hexdigest(),1))
+
+          s=p.read_text()
+          a="base64 -d <<'WEB_OVERLAY' > ../web-overlay.tar.gz\n"
+          assert s.count(a)==1
+          before,chunk=s.split(a)
+          encoded,after=chunk.split('\nWEB_OVERLAY\n',1)
+          blob=base64.b64decode(''.join(encoded.split()),validate=True)
+          digest=hashlib.sha256(blob).hexdigest()
+          assert digest in after.splitlines()[0] and 'sha256sum -c' in after.splitlines()[0]
+          out=io.BytesIO()
+          found=0
+          with tarfile.open(fileobj=io.BytesIO(blob),mode='r:gz') as old,tarfile.open(fileobj=out,mode='w:gz') as new:
+              for m in old:
+                  data=old.extractfile(m).read() if m.isfile() else None
+                  if m.name=='www/luci-static/resources/view/ttyd/term_zvm_043fee9786d695ec.js':
+                      assert hashlib.sha256(data).hexdigest()=='44c9b6266fb72561b5e888b61497f56c8e74f6464a3c29a2fef1f821117e7f84'
+                      data=r''''use strict';
+          'require view';
+          'require uci';
+          return view.extend({
+           load: function() { return uci.load('ttyd'); },
+           render: function() {
+            const port=Number(uci.get_first('ttyd','ttyd','port')||7681);
+            if (!Number.isInteger(port)||port<1||port>65535)
+             return E('p',{},'Укажи фиксированный порт терминала в конфигурации.');
+            if (uci.get_first('ttyd','ttyd','ssl')!=='1')
+             return E('p',{},'Для входа в терминал включи HTTPS в конфигурации.');
+            const url=new URL('https://'+window.location.hostname+':'+port+'/');
+            return E('iframe',{src:url.href,title:'Веб-терминал',referrerpolicy:'no-referrer',
+             style:'display:block;width:100%;height:65vh;height:clamp(300px, calc(100dvh - 260px), 1050px);border:0'});
+           },
+           handleSaveApply:null,handleSave:null,handleReset:null
+          });
+          '''.encode()
+                      m.size=len(data)
+                      m.name='www/luci-static/resources/view/ttyd/term_inline_170c03472f4f.js'
+                      found+=1
+                  if m.name=='usr/share/luci/menu.d/luci-app-ttyd.json':
+                      assert data.count(b'ttyd/term_zvm_043fee9786d695ec')==1
+                      data=data.replace(b'ttyd/term_zvm_043fee9786d695ec',b'ttyd/term_inline_170c03472f4f')
+                      m.size=len(data)
+                      found+=1
+                  new.addfile(m,io.BytesIO(data) if data is not None else None)
+          assert found==2
+          skey='ttyd/term_zvm_$zvm_key'
+          assert after.count(skey)==2
+          after=after.replace(skey,'ttyd/term_inline_170c03472f4f')
+          updated=out.getvalue()
+          s=before+a+textwrap.fill(base64.b64encode(updated).decode(),76)+'\nWEB_OVERLAY\n'+after.replace(digest,hashlib.sha256(updated).hexdigest(),1)
+          assert s.count('grep -Fq \'requestFullscreen\' "$term"')==1
+          p.write_text(s.replace('grep -Fq \'requestFullscreen\' "$term"', '''grep -Fq "return E('iframe'" "$term"
+          if grep -Eq 'location[.]assign|fetch[(]|button' "$term";then exit 1;fi'''))
+          script=p.read_text()
+          assert script.count('zvm-final-')==3
+          for prefix in ('PKG_VERSION:=','ZVM ','ZVM-'):
+              script=script.replace(prefix+'1.0.2',prefix+'1.0.3')
+          assert '1.0.2' not in script
+          script=script.replace('zvm-final-','zvm-final-103-')
+          p.write_text(script)
+          import subprocess,json
+          files={}
+          for tag in ('ZVM_BUNDLE','WEB_OVERLAY','V17_OVERLAY'):
+              tail=script.split("<<'"+tag+"'",1)[1].split('\n',1)[1]
+              encoded,after=tail.split('\n'+tag+'\n',1)
+              raw=base64.b64decode(''.join(encoded.split()),validate=True)
+              assert hashlib.sha256(raw).hexdigest() in after.splitlines()[0],tag
+              with tarfile.open(fileobj=io.BytesIO(raw),mode='r:gz') as archive:
+                  for m in archive:
+                      if m.isfile() and (m.name.endswith('.ut') or 'zvm-final-' in m.name or 'term_inline_' in m.name or m.name.endswith('luci-app-ttyd.json')):
+                          files[m.name]=archive.extractfile(m).read()
+          root='www/luci-static/resources/view/'
+          shell=files['usr/share/ucode/luci/template/admin_status/wh-shell-v1200.ut']
+          assert b'zvm-modem-label-v1' in shell
+          assert b'zvm-modem-label-v1' in files['usr/share/ucode/luci/template/themes/zvm/header.ut']
+          page='status/zvm-final-103-043fee9786d695ec'
+          assert ("ui.instantiateView('"+page+"')").encode() in shell
+          js=files[root+page+'.js']
+          assert all(k in js for k in (b'ZVM 1.0.3',b'zvmActiveLabel',b'iflist',b'zvm-if-link'))
+          term=json.loads(files['usr/share/luci/menu.d/luci-app-ttyd.json'])['admin/services/ttyd/ttyd']['action']['path']
+          terminal=files[root+term+'.js']
+          assert b"return E('iframe'" in terminal and b'button' not in terminal and b'location.assign' not in terminal
+          for asset in (js,terminal,snippet.split(b'>',1)[1].split(b'</script>')[0]):
+              subprocess.run(['node','--check'],input=asset,check=True)
+          print('PASS H5000M ZVM 1.0.3 assets and all overlay hashes')
+          PY_LABEL
+          bash -n "$RUNNER_TEMP/zvm-build.sh"
+      - name: Prepare hosted runner
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android
+          sudo apt-get update
+          sudo apt-get install -y build-essential clang flex bison g++ gawk gcc-multilib g++-multilib gettext git libncurses-dev libssl-dev python3 python3-setuptools python3-pyelftools rsync swig unzip zlib1g-dev file wget curl ccache zstd patch subversion libelf-dev jq
+          df -h
+      - name: Build firmware
+        shell: bash
+        run: bash -eo pipefail "$RUNNER_TEMP/zvm-build.sh"
+      - name: Upload firmware
+        uses: actions/upload-artifact@v6
+        with:
+          name: H5000M-ZVM-1.0.3
+          path: firmware/
+          if-no-files-found: error
+          compression-level: 0
+      - name: Upload signed package repository
+        uses: actions/upload-artifact@v6
+        with:
+          name: usb-apk-feed
+          path: feed/
+          if-no-files-found: error
+          compression-level: 0
+  publish:
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          name: H5000M-ZVM-1.0.3
+          path: firmware
+      - uses: actions/download-artifact@v7
+        with:
+          name: usb-apk-feed
+          path: feed
+      - name: Publish signed feed and firmware
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          FEED_URL="$(cat firmware/repository-url.txt)"
+          FEED_TAG="${FEED_URL%/packages.adb}"
+          FEED_TAG="${FEED_TAG##*/}"
+          [[ "$FEED_TAG" =~ ^usb-feed-${GITHUB_RUN_ID}-[0-9]+$ ]]
+          test "$FEED_URL" = "https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/refs/tags/${FEED_TAG}/packages.adb"
+          test -s feed/packages.adb
+          (cd firmware && sha256sum -c SHA256SUMS)
+          test -s firmware/ZVM-1.0.3-*hiveton_h5000m*squashfs-sysupgrade.bin
+          cd feed
+          git init -q
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git config pack.threads 2
+          git add -- .
+          git commit -qm "Signed Hiveton H5000M package repository $FEED_TAG"
+          remote="https://github.com/${GITHUB_REPOSITORY}.git"
+          if ! git ls-remote --exit-code "$remote" "refs/tags/$FEED_TAG" >/dev/null; then
+            git -c credential.helper= -c 'credential.helper=!f() { echo username=x-access-token; echo password="$GH_TOKEN"; }; f' push "$remote" "HEAD:refs/tags/$FEED_TAG"
+          fi
+          curl -fsSL --retry 8 --retry-all-errors --retry-delay 5 "$FEED_URL" -o ../published.adb
+          cmp packages.adb ../published.adb
+          sample="$(find . -maxdepth 1 -name 'kmod-usb-net-qmi-wwan-*.apk' -printf '%f\n' -quit)"
+          test -n "$sample"
+          curl -fsSL --retry 5 --retry-all-errors "${FEED_URL%/packages.adb}/$sample" -o ../published.apk
+          cmp "$sample" ../published.apk
+          cd ..
+          if gh release view "$FEED_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            test "$(gh release view "$FEED_TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft)" = true
+            gh release upload "$FEED_TAG" --repo "$GITHUB_REPOSITORY" --clobber firmware/*
+            gh release edit "$FEED_TAG" --repo "$GITHUB_REPOSITORY" --draft=false
+          else
+            gh release create "$FEED_TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --latest --title "Hiveton H5000M ZVM 1.0.3 ($FEED_TAG)" --notes "OpenWrt 25.12.6. Signed APK feed: $FEED_URL. Source commit: $GITHUB_SHA." firmware/*
+          fi
+          test "$(gh release view "$FEED_TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft)" = false
+          echo "https://github.com/$GITHUB_REPOSITORY/releases/tag/$FEED_TAG" >> "$GITHUB_STEP_SUMMARY"
